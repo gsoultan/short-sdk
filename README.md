@@ -6,7 +6,7 @@ shortener you run yourself.
 | | |
 | --- | --- |
 | [Go](go) | No dependencies. Go 1.26 or later. |
-| [Rust](rust) | Async on Tokio, or blocking. Rust 1.88 or later. |
+| [Rust](rust) | Async on [kinetio](https://github.com/gsoultan/kinetio), without Tokio. Rust 1.88 or later. |
 
 Both do the same:
 
@@ -23,11 +23,11 @@ domains, webhooks and settings are changed in the app.
 
 ```sh
 (cd go && go test ./...)
-(cd rust && cargo test --all-features)
+(cd rust && cargo test)
 
 # Against a real server, built from the short repository:
 test/live.sh ../short/target/debug/short go test -C go -run Live -v .
-test/live.sh ../short/target/debug/short cargo test --manifest-path rust/Cargo.toml --all-features --test live
+test/live.sh ../short/target/debug/short cargo test --manifest-path rust/Cargo.toml --test live
 ```
 
 `test/live.sh` needs `curl` and `jq`.

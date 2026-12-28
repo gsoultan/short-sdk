@@ -2,9 +2,8 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::time::Duration;
 
-use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
-use reqwest::header::{LOCATION, RETRY_AFTER};
-use reqwest::{StatusCode, Url};
+use kinetio_http::client::{Client as Http, ClientError, ClientResponse, Proxies};
+use kinetio_http::codec::h1::Url;
 
 use crate::call::{self, Call};
 use crate::{ApiError, Changes, Error, ImportResult, Link, ListOptions, NewLink, Page};
@@ -13,6 +12,8 @@ use crate::{Result, Stats};
 const FIRST_WAIT: Duration = Duration::from_millis(500);
 /// A server that asks for a longer wait than this gets no second try.
 const LONGEST_WAIT: Duration = Duration::from_secs(30);
+/// A page of 200 links with 20 long addresses each may be large.
+const LARGEST_ANSWER: usize = 64 * 1024 * 1024;
 
 /// Makes a client with other settings than the usual ones.
 pub struct Builder {
@@ -65,74 +66,43 @@ impl Builder {
         self
     }
 
-    /// Make the client.
+    /// Make the client. It goes through the proxies that `HTTPS_PROXY`,
+    /// `HTTP_PROXY` and `NO_PROXY` name.
     ///
     /// # Errors
-    /// [`Error::Config`] when the address or the key cannot be right.
+    /// [`Error::Config`] when the address, the key or a proxy cannot be
+    /// right.
     pub fn build(self) -> Result<Client> {
-        let http = reqwest::Client::builder()
-            .default_headers(self.headers()?)
-            .timeout(self.timeout)
-            // Following one would turn a POST into a GET.
-            .redirect(reqwest::redirect::Policy::none())
-            .build();
-        Ok(Client {
-            base: self.base()?,
-            http: http.map_err(|e| Error::Config(e.to_string()))?,
-            retry: self.retry,
-        })
-    }
-
-    /// Make a client that needs no async runtime.
-    ///
-    /// # Errors
-    /// [`Error::Config`] when the address or the key cannot be right.
-    #[cfg(feature = "blocking")]
-    pub fn build_blocking(self) -> Result<blocking::Client> {
-        let http = reqwest::blocking::Client::builder()
-            .default_headers(self.headers()?)
-            .timeout(self.timeout)
-            .redirect(reqwest::redirect::Policy::none())
-            .build();
-        Ok(blocking::Client {
-            base: self.base()?,
-            http: http.map_err(|e| Error::Config(e.to_string()))?,
-            retry: self.retry,
-        })
-    }
-
-    fn base(&self) -> Result<Url> {
-        let wrong = || Error::Config(format!("{:?} is not like https://sho.rt", self.base_url));
-        let mut url = Url::parse(&self.base_url).map_err(|_| wrong())?;
-        let web = matches!(url.scheme(), "https" | "http");
-        if !web || url.query().is_some() || url.fragment().is_some() {
-            return Err(wrong());
+        let wrong = |what: String| Err(Error::Config(what));
+        let base = self.base_url.trim_end_matches('/');
+        if Url::parse(base).is_none() || base.contains(['?', '#']) {
+            return wrong(format!("{:?} is not like https://sho.rt", self.base_url));
         }
-        url.set_path(&format!("{}/api/v1/", url.path().trim_end_matches('/')));
-        Ok(url)
-    }
-
-    fn headers(&self) -> Result<HeaderMap> {
         if self.key.is_empty() {
-            return Err(Error::Config("the API key is empty".to_owned()));
+            return wrong("the API key is empty".to_owned());
         }
-        let key = HeaderValue::from_str(&format!("Bearer {}", self.key));
-        let mut key =
-            key.map_err(|_| Error::Config("the API key has a character no key has".to_owned()))?;
-        key.set_sensitive(true);
-        Ok(HeaderMap::from_iter([
-            (AUTHORIZATION, key),
-            (ACCEPT, HeaderValue::from_static("application/json")),
-            (
-                reqwest::header::USER_AGENT,
-                HeaderValue::from_static("short-sdk-rust"),
-            ),
-        ]))
+        if !self.key.bytes().all(|b| b.is_ascii_graphic()) {
+            return wrong("the API key has a character no key has".to_owned());
+        }
+        let proxies = match Proxies::from_env() {
+            Ok(proxies) => proxies,
+            Err(name) => return wrong(format!("{name} is not the address of a proxy")),
+        };
+        Ok(Client {
+            base: format!("{base}/api/v1/"),
+            authorization: format!("Bearer {}", self.key),
+            http: Http::builder()
+                .timeout(self.timeout)
+                .max_response_size(LARGEST_ANSWER)
+                .proxies(proxies)
+                .build(),
+            retry: self.retry,
+        })
     }
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Retry {
+struct Retry {
     times: u32,
     wait: Duration,
 }
@@ -183,163 +153,61 @@ impl Failure {
     }
 }
 
-fn lost(e: reqwest::Error) -> Error {
-    Error::Transport(e.into())
+impl From<ClientError> for Failure {
+    fn from(e: ClientError) -> Failure {
+        match e {
+            ClientError::InvalidRequest(why) => Error::Config(why.to_owned()),
+            ClientError::InvalidResponse | ClientError::TooLarge => Error::Answer(e.into()),
+            _ => Error::Transport(e.into()),
+        }
+        .into()
+    }
 }
 
-fn read<T>(
-    call: &Call<T>,
-    status: StatusCode,
-    headers: &HeaderMap,
-    body: &[u8],
-) -> Result<T, Failure> {
-    if status.is_success() {
-        return (call.read)(body).map_err(|e| Error::Answer(e.into()).into());
+fn read<T>(call: &Call<T>, answer: &ClientResponse) -> Result<T, Failure> {
+    let status = answer.status().as_u16();
+    if (200..300).contains(&status) {
+        return (call.read)(answer.body()).map_err(|e| Error::Answer(e.into()).into());
     }
-    let text = |name| {
-        headers
-            .get(name)
-            .and_then(|v: &HeaderValue| v.to_str().ok())
-    };
-    let seconds = text(RETRY_AFTER).and_then(|s| s.parse().ok()).unwrap_or(0);
+    let seconds = answer.header("retry-after").and_then(|s| s.parse().ok());
     Err(Failure {
-        error: ApiError::read(status, text(LOCATION), body).into(),
-        asked: Duration::from_secs(seconds),
+        error: ApiError::read(status, answer.header("location"), answer.body()).into(),
+        asked: Duration::from_secs(seconds.unwrap_or(0)),
     })
 }
 
-/// Writes a client twice: `async` with `.await`, and without them.
-macro_rules! client {
-    ($(#[$doc:meta])* $http:ty, $sleep:path, [$($async:tt)?], [$($wait:tt)*]) => {
-        $(#[$doc])*
-        #[derive(Clone)]
-        pub struct Client {
-            pub(super) base: Url,
-            pub(super) http: $http,
-            pub(super) retry: Retry,
+/// Percent-encodes everything but what never needs it.
+fn encode(url: &mut String, value: &str) {
+    use fmt::Write;
+    for b in value.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            url.push(b.into());
+        } else {
+            let _ = write!(url, "%{b:02X}");
         }
-
-        // Without the key.
-        impl fmt::Debug for Client {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.debug_struct("Client").field("base", &self.base.as_str()).finish_non_exhaustive()
-            }
-        }
-
-        impl Client {
-            /// A builder, to change the time limit or the retries.
-            pub fn builder(base_url: impl Into<String>, key: impl Into<String>) -> Builder {
-                Builder::new(base_url, key)
-            }
-
-            /// Make a short link.
-            ///
-            /// # Errors
-            /// When the server refuses it or cannot be reached.
-            pub $($async)? fn shorten(&self, link: NewLink) -> Result<Link> {
-                self.send(call::shorten(link)?)$($wait)*
-            }
-
-            /// Make up to [`MAX_IMPORT`](crate::MAX_IMPORT) links. The
-            /// results are in the order of `links`, and one that fails does
-            /// not stop the others, so look at each.
-            ///
-            /// # Errors
-            /// When the server refuses all of them or cannot be reached.
-            pub $($async)? fn import(&self, links: Vec<NewLink>) -> Result<Vec<ImportResult>> {
-                self.send(call::import(links)?)$($wait)*
-            }
-
-            /// Read a link.
-            ///
-            /// # Errors
-            /// When there is no such link, or the server cannot be reached.
-            pub $($async)? fn get(&self, id: i64) -> Result<Link> {
-                self.send(call::get(id))$($wait)*
-            }
-
-            /// Change a link, and return it as it is now.
-            ///
-            /// # Errors
-            /// When the server refuses it or cannot be reached.
-            pub $($async)? fn update(&self, id: i64, changes: Changes) -> Result<Link> {
-                self.send(call::update(id, &changes)?)$($wait)*
-            }
-
-            /// Delete a link. It can be brought back in the app for a day.
-            ///
-            /// # Errors
-            /// When there is no such link, or the server cannot be reached.
-            pub $($async)? fn delete(&self, id: i64) -> Result<()> {
-                self.send(call::delete(id))$($wait)*
-            }
-
-            /// Read one page of the account's links. [`Client::all`] reads
-            /// them all.
-            ///
-            /// # Errors
-            /// When the server refuses it or cannot be reached.
-            pub $($async)? fn list(&self, options: ListOptions) -> Result<Page> {
-                self.send(call::list(options))$($wait)*
-            }
-
-            /// Read the clicks of a link over some days, ending today (UTC):
-            /// 1 to 730. The period is shorter if the account keeps clicks
-            /// for less long.
-            ///
-            /// # Errors
-            /// When there is no such link, or the server cannot be reached.
-            pub $($async)? fn stats(&self, id: i64, days: u32) -> Result<Stats> {
-                self.send(call::stats(id, days))$($wait)*
-            }
-
-            /// Draw the QR code of a link, as an SVG document. Without a
-            /// host it is for the main domain.
-            ///
-            /// # Errors
-            /// When no link can be there, or the server cannot be reached.
-            pub $($async)? fn qr_code(&self, code: &str, host: Option<&str>) -> Result<String> {
-                self.send(call::qr_code(code, host))$($wait)*
-            }
-
-            $($async)? fn send<T>(&self, call: Call<T>) -> Result<T> {
-                let mut tries = 0;
-                loop {
-                    let failure = match self.once(&call)$($wait)* {
-                        Ok(answer) => return Ok(answer),
-                        Err(failure) => failure,
-                    };
-                    let Some(wait) = self.retry.after(tries, &failure, call.repeatable) else {
-                        return Err(failure.error);
-                    };
-                    $sleep(wait)$($wait)*;
-                    tries += 1;
-                }
-            }
-
-            $($async)? fn once<T>(&self, call: &Call<T>) -> Result<T, Failure> {
-                let mut url = self.base.clone();
-                url.set_path(&format!("{}{}", url.path(), call.path));
-                if !call.query.is_empty() {
-                    url.query_pairs_mut().extend_pairs(&call.query);
-                }
-                let mut request = self.http.request(call.method.clone(), url);
-                if let Some(body) = &call.body {
-                    request = request.header(CONTENT_TYPE, "application/json").body(body.clone());
-                }
-                let answer = request.send()$($wait)*.map_err(lost)?;
-                let (status, headers) = (answer.status(), answer.headers().clone());
-                let body = answer.bytes()$($wait)*.map_err(lost)?;
-                read(call, status, &headers, &body)
-            }
-        }
-    };
+    }
 }
 
-client! {
-    /// Calls one short server with one API key. Use one for the whole
-    /// program: clones share its connections. It needs a Tokio runtime.
-    reqwest::Client, tokio::time::sleep, [async], [.await]
+/// Calls one short server with one API key. Cloning it is cheap, and the
+/// clones share their connections.
+///
+/// It runs on kinetio and stays on the core that made it: make one for each
+/// core, and keep it.
+#[derive(Clone)]
+pub struct Client {
+    base: String,
+    authorization: String,
+    http: Http,
+    retry: Retry,
+}
+
+// Without the key.
+impl fmt::Debug for Client {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Client")
+            .field("base", &self.base)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Client {
@@ -350,6 +218,81 @@ impl Client {
     /// [`Error::Config`] when the address or the key cannot be right.
     pub fn new(base_url: impl Into<String>, key: impl Into<String>) -> Result<Client> {
         Builder::new(base_url, key).build()
+    }
+
+    /// A builder, to change the time limit or the retries.
+    pub fn builder(base_url: impl Into<String>, key: impl Into<String>) -> Builder {
+        Builder::new(base_url, key)
+    }
+
+    /// Make a short link.
+    ///
+    /// # Errors
+    /// When the server refuses it or cannot be reached.
+    pub async fn shorten(&self, link: NewLink) -> Result<Link> {
+        self.send(call::shorten(link)?).await
+    }
+
+    /// Make up to [`MAX_IMPORT`](crate::MAX_IMPORT) links. The
+    /// results are in the order of `links`, and one that fails does
+    /// not stop the others, so look at each.
+    ///
+    /// # Errors
+    /// When the server refuses all of them or cannot be reached.
+    pub async fn import(&self, links: Vec<NewLink>) -> Result<Vec<ImportResult>> {
+        self.send(call::import(links)?).await
+    }
+
+    /// Read a link.
+    ///
+    /// # Errors
+    /// When there is no such link, or the server cannot be reached.
+    pub async fn get(&self, id: i64) -> Result<Link> {
+        self.send(call::get(id)).await
+    }
+
+    /// Change a link, and return it as it is now.
+    ///
+    /// # Errors
+    /// When the server refuses it or cannot be reached.
+    pub async fn update(&self, id: i64, changes: Changes) -> Result<Link> {
+        self.send(call::update(id, &changes)?).await
+    }
+
+    /// Delete a link. It can be brought back in the app for a day.
+    ///
+    /// # Errors
+    /// When there is no such link, or the server cannot be reached.
+    pub async fn delete(&self, id: i64) -> Result<()> {
+        self.send(call::delete(id)).await
+    }
+
+    /// Read one page of the account's links. [`Client::all`] reads
+    /// them all.
+    ///
+    /// # Errors
+    /// When the server refuses it or cannot be reached.
+    pub async fn list(&self, options: ListOptions) -> Result<Page> {
+        self.send(call::list(options)).await
+    }
+
+    /// Read the clicks of a link over some days, ending today (UTC):
+    /// 1 to 730. The period is shorter if the account keeps clicks
+    /// for less long.
+    ///
+    /// # Errors
+    /// When there is no such link, or the server cannot be reached.
+    pub async fn stats(&self, id: i64, days: u32) -> Result<Stats> {
+        self.send(call::stats(id, days)).await
+    }
+
+    /// Draw the QR code of a link, as an SVG document. Without a
+    /// host it is for the main domain.
+    ///
+    /// # Errors
+    /// When no link can be there, or the server cannot be reached.
+    pub async fn qr_code(&self, code: &str, host: Option<&str>) -> Result<String> {
+        self.send(call::qr_code(code, host)).await
     }
 
     /// Go through the account's links, reading pages as they are needed.
@@ -366,8 +309,46 @@ impl Client {
     pub fn all(&self, options: ListOptions) -> Links<'_> {
         Links {
             client: self,
-            pages: Pages::new(options),
+            page: VecDeque::new(),
+            wanted: Some(options),
         }
+    }
+
+    async fn send<T>(&self, call: Call<T>) -> Result<T> {
+        let mut tries = 0;
+        loop {
+            let failure = match self.once(&call).await {
+                Ok(answer) => return Ok(answer),
+                Err(failure) => failure,
+            };
+            let Some(wait) = self.retry.after(tries, &failure, call.repeatable) else {
+                return Err(failure.error);
+            };
+            kinetio::time::sleep(wait).await;
+            tries += 1;
+        }
+    }
+
+    async fn once<T>(&self, call: &Call<T>) -> Result<T, Failure> {
+        let mut url = format!("{}{}", self.base, call.path);
+        for (i, (name, value)) in call.query.iter().enumerate() {
+            url.push(if i == 0 { '?' } else { '&' });
+            url.push_str(name);
+            url.push('=');
+            encode(&mut url, value);
+        }
+        let mut request = self
+            .http
+            .request(call.method, &url)
+            .header("authorization", &self.authorization)
+            .header("accept", "application/json")
+            .header("user-agent", "short-sdk-rust");
+        if let Some(body) = &call.body {
+            request = request
+                .header("content-type", "application/json")
+                .body(body.clone());
+        }
+        read(call, &request.send().await?)
     }
 }
 
@@ -376,7 +357,9 @@ impl Client {
 #[must_use]
 pub struct Links<'a> {
     client: &'a Client,
-    pages: Pages,
+    page: VecDeque<Link>,
+    /// The page to read next.
+    wanted: Option<ListOptions>,
 }
 
 impl Links<'_> {
@@ -385,106 +368,15 @@ impl Links<'_> {
     /// # Errors
     /// When a page cannot be read. Calling it again tries that page again.
     pub async fn next(&mut self) -> Result<Option<Link>> {
-        while self.pages.links.is_empty() {
-            let Some(options) = self.pages.wanted.clone() else {
+        while self.page.is_empty() {
+            let Some(options) = self.wanted.clone() else {
                 break;
             };
-            self.pages.add(self.client.list(options).await?);
+            let page = self.client.list(options.clone()).await?;
+            self.page.extend(page.links);
+            self.wanted = page.next.map(|next| options.cursor(next));
         }
-        Ok(self.pages.links.pop_front())
-    }
-}
-
-#[derive(Debug)]
-struct Pages {
-    links: VecDeque<Link>,
-    /// The page to read next.
-    wanted: Option<ListOptions>,
-}
-
-impl Pages {
-    fn new(options: ListOptions) -> Pages {
-        Pages {
-            links: VecDeque::new(),
-            wanted: Some(options),
-        }
-    }
-
-    fn add(&mut self, page: Page) {
-        self.links.extend(page.links);
-        self.wanted = match (self.wanted.take(), page.next) {
-            (Some(options), Some(next)) => Some(options.cursor(next)),
-            _ => None,
-        };
-    }
-}
-
-/// The same client without async, for programs that have no Tokio runtime.
-/// Do not use it inside one: it would block it, and panics.
-#[cfg(feature = "blocking")]
-pub mod blocking {
-    use super::*;
-
-    client! {
-        /// Calls one short server with one API key, and waits for the
-        /// answers. Use one for the whole program: clones share its
-        /// connections.
-        reqwest::blocking::Client, std::thread::sleep, [], []
-    }
-
-    impl Client {
-        /// A client for the server at `base_url`, such as `https://sho.rt`,
-        /// that uses an API key.
-        ///
-        /// # Errors
-        /// [`Error::Config`] when the address or the key cannot be right.
-        pub fn new(base_url: impl Into<String>, key: impl Into<String>) -> Result<Client> {
-            Builder::new(base_url, key).build_blocking()
-        }
-
-        /// Go through the account's links, reading pages as they are needed.
-        /// It ends after the first error.
-        ///
-        /// ```no_run
-        /// # fn example(client: short_sdk::blocking::Client) -> short_sdk::Result<()> {
-        /// for link in client.all(short_sdk::ListOptions::new()) {
-        ///     let link = link?;
-        ///     println!("{} {}", link.short_url, link.clicks);
-        /// }
-        /// # Ok(())
-        /// # }
-        /// ```
-        pub fn all(&self, options: ListOptions) -> Links<'_> {
-            Links {
-                client: self,
-                pages: Pages::new(options),
-            }
-        }
-    }
-
-    /// The account's links, one after another. From [`Client::all`].
-    #[derive(Debug)]
-    #[must_use]
-    pub struct Links<'a> {
-        client: &'a Client,
-        pages: Pages,
-    }
-
-    impl Iterator for Links<'_> {
-        type Item = Result<Link>;
-
-        fn next(&mut self) -> Option<Result<Link>> {
-            while self.pages.links.is_empty() {
-                match self.client.list(self.pages.wanted.clone()?) {
-                    Ok(page) => self.pages.add(page),
-                    Err(e) => {
-                        self.pages.wanted = None;
-                        return Some(Err(e));
-                    }
-                }
-            }
-            self.pages.links.pop_front().map(Ok)
-        }
+        Ok(self.page.pop_front())
     }
 }
 

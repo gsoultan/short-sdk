@@ -48,14 +48,16 @@ jobs:
         with:
           workspaces: rust
       - run: cargo fmt --check
+      - name: No Tokio, not even through another crate
+        run: |
+          ! grep -E '^name = "(tokio|hyper|reqwest)' Cargo.lock
       - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo clippy --locked --all-targets --all-features -- -D warnings
-      - run: cargo test --locked --all-features
-      - run: cargo doc --locked --no-deps --all-features
+      - run: cargo test --locked
+      - run: cargo doc --locked --no-deps
         env:
           RUSTDOCFLAGS: -D warnings
       - name: The oldest Rust it promises
-        run: cargo +1.88 check --locked --all-features
+        run: cargo +1.88 check --locked
 
   # Both SDKs against the server as it is on its main branch.
   live:
@@ -79,4 +81,4 @@ jobs:
       - run: cargo build --locked
         working-directory: short
       - run: test/live.sh short/target/debug/short go test -C go -count=1 -run Live -v .
-      - run: test/live.sh short/target/debug/short cargo test --locked --all-features --manifest-path rust/Cargo.toml --test live
+      - run: test/live.sh short/target/debug/short cargo test --locked --manifest-path rust/Cargo.toml --test live

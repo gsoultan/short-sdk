@@ -5,6 +5,7 @@ shortener you run yourself.
 
 ```toml
 [dependencies]
+kinetio = "0.3"
 short-sdk = { git = "https://github.com/gsoultan/short-sdk" }
 ```
 
@@ -29,10 +30,23 @@ match client.shorten(link).await {
 
 Make the key under API keys in the app.
 
-`Client` needs a Tokio runtime. Without one, as in a program on
-[kinetio](https://github.com/gsoultan/kinetio), turn on the feature `blocking`
-and use `short_sdk::blocking::Client`, which has the same calls. In async code
-call it on a blocking thread.
+It runs on [kinetio](https://github.com/gsoultan/kinetio) and
+[kinetio-http](https://github.com/gsoultan/kinetio-http), without Tokio. A
+`Client` stays on the core that made it, so make one for each core. Code that
+is not async can wait for a call:
+
+```rust,no_run
+# fn example() -> short_sdk::Result<()> {
+let link = kinetio::block_on(async {
+    let client = short_sdk::Client::new("https://sho.rt", "sk_…")?;
+    client.shorten(short_sdk::NewLink::new("https://example.com")).await
+})?;
+# Ok(())
+# }
+```
+
+For HTTPS it trusts the certificates of the system. On Windows, name a file
+with them in `SSL_CERT_FILE`.
 
 ## Calls
 

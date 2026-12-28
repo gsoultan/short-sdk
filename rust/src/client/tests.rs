@@ -64,7 +64,7 @@ fn answer(status: u16, headers: &str, body: &str) -> String {
 
 const LINK: &str = r#"{"id":1,"code":"one","host":"sho.rt","short_url":"https://sho.rt/one","url":"https://example.com/","status":"active","clicks":7,"expires_at":0,"has_password":false,"created_at":1798469762,"weight":1,"targets":[{"id":4,"url":"https://e.com/","country":"ID","device":null,"weight":1}],"recent":[]}"#;
 
-#[tokio::test]
+#[kinetio::test]
 async fn shorten() {
     let (client, requests) = serve(vec![answer(201, "", LINK)]);
     let new = NewLink::new("https://example.com")
@@ -85,7 +85,7 @@ async fn shorten() {
     );
 }
 
-#[tokio::test]
+#[kinetio::test]
 async fn tries_again_with_the_same_request_id() {
     let answers = vec![String::new(), answer(502, "", ""), answer(201, "", LINK)];
     let (client, requests) = serve(answers);
@@ -99,7 +99,7 @@ async fn tries_again_with_the_same_request_id() {
     assert_eq!(r[0].body, r[2].body);
 }
 
-#[tokio::test]
+#[kinetio::test]
 async fn what_is_tried_again() {
     let empty = |status| answer(status, "", "");
     for (name, delete, first, tries) in [
@@ -129,7 +129,7 @@ async fn what_is_tried_again() {
     }
 }
 
-#[tokio::test]
+#[kinetio::test]
 async fn errors() {
     let body = r#"{"error":{"code":"conflict","message":"Taken.","fields":{"alias":"Taken."}}}"#;
     let (client, _) = serve(vec![answer(409, "", body)]);
@@ -156,7 +156,7 @@ async fn errors() {
     assert_eq!(requests.lock().unwrap().len(), 1);
 }
 
-#[tokio::test]
+#[kinetio::test]
 async fn update_sends_only_changes() {
     let (client, requests) = serve(vec![answer(200, "", LINK)]);
     let removed = Changes::new().expires_at(None).no_password().targets([]);
@@ -187,7 +187,7 @@ fn two_pages() -> Vec<String> {
     ]
 }
 
-#[tokio::test]
+#[kinetio::test]
 async fn all_reads_every_page() {
     let (client, requests) = serve(two_pages());
     let mut links = client.all(ListOptions::new().query("a&b").sort(Sort::Clicks));
@@ -202,24 +202,6 @@ async fn all_reads_every_page() {
         "get /api/v1/links?query=a%26b&sort=clicks http/1.1"
     );
     assert!(r[1].line.contains("cursor=7.1"));
-}
-
-#[cfg(feature = "blocking")]
-#[test]
-fn blocking_reads_every_page() {
-    let blocking = |client: &Client| {
-        let url = client.base.as_str().trim_end_matches("api/v1/").to_owned();
-        blocking::Client::new(url, "sk_test").unwrap()
-    };
-    let (client, requests) = serve(two_pages());
-    let links: Result<Vec<Link>> = blocking(&client).all(ListOptions::new()).collect();
-    assert_eq!(
-        (links.unwrap().len(), requests.lock().unwrap().len()),
-        (3, 2)
-    );
-
-    let (client, _) = serve(vec![answer(401, "", "")]);
-    assert_eq!(blocking(&client).all(ListOptions::new()).count(), 1);
 }
 
 #[test]
@@ -244,7 +226,7 @@ fn settings() {
         );
     }
     let client = Client::new("https://sho.rt/", "sk_hidden").unwrap();
-    assert_eq!(client.base.as_str(), "https://sho.rt/api/v1/");
+    assert_eq!(client.base, "https://sho.rt/api/v1/");
     assert!(
         !format!(
             "{client:?} {:?}",

@@ -14,8 +14,8 @@
 //! # }
 //! ```
 //!
-//! [`Client`] needs a Tokio runtime. With the feature `blocking`,
-//! `blocking::Client` has the same calls and needs none.
+//! It runs on [kinetio](https://github.com/gsoultan/kinetio), without Tokio.
+//! Code that is not async can wait for a call with `kinetio::block_on`.
 //!
 //! Calls that fail in passing are tried again; see [`Builder::retries`].
 //! [`parse_webhook`] checks and reads what a server's webhooks send.
@@ -28,8 +28,6 @@ mod stats;
 mod time;
 mod webhook;
 
-#[cfg(feature = "blocking")]
-pub use client::blocking;
 pub use client::{Builder, Client, Links};
 pub use error::{ApiError, Code, Error, Result};
 pub use link::{
