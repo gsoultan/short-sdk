@@ -1,0 +1,92 @@
+# short for Rust
+
+A client for the API of [short](https://github.com/gsoultan/short), the URL
+shortener you run yourself.
+
+```toml
+[dependencies]
+short-sdk = { git = "https://github.com/gsoultan/short-sdk" }
+```
+
+```rust,no_run
+use std::time::{Duration, SystemTime};
+
+use short_sdk::{Client, Code, NewLink};
+
+# async fn example() -> short_sdk::Result<()> {
+let client = Client::new("https://sho.rt", std::env::var("SHORT_KEY").unwrap())?;
+let link = NewLink::new("https://example.com/a/long/address")
+    .alias("launch")
+    .expires_at(SystemTime::now() + Duration::from_secs(30 * 24 * 60 * 60));
+match client.shorten(link).await {
+    Ok(link) => println!("{}", link.short_url),
+    Err(e) if e.code() == Some(Code::Conflict) => println!("The alias is taken."),
+    Err(e) => return Err(e),
+}
+# Ok(())
+# }
+```
+
+Make the key under API keys in the app.
+
+`Client` needs a Tokio runtime. Without one, as in a program on
+[kinetio](https://github.com/gsoultan/kinetio), turn on the feature `blocking`
+and use `short_sdk::blocking::Client`, which has the same calls. In async code
+call it on a blocking thread.
+
+## Calls
+
+| | |
+| --- | --- |
+| `shorten` | Make a link |
+| `import` | Make up to 200 links |
+| `all`, `list` | Go through all links, or read one page |
+| `get`, `update`, `delete` | Read, change or delete one |
+| `stats` | Read its clicks |
+| `qr_code` | Draw its QR code, as SVG |
+
+`update` changes only what is set:
+
+```rust,no_run
+# use short_sdk::{Changes, Client};
+# async fn example(client: Client, id: i64) -> short_sdk::Result<()> {
+let changes = Changes::new().url("https://example.com/new").expires_at(None); // never
+client.update(id, changes).await?;
+# Ok(())
+# }
+```
+
+Send people elsewhere by country or device, or split them:
+
+```rust
+# use short_sdk::{Device, NewLink, Target};
+NewLink::new("https://example.com").targets([
+    Target::new("https://example.com/id").country("ID"),
+    Target::new("https://apps.example.com").device(Device::Phone),
+    Target::new("https://example.com/b").weight(1), // half of the others
+]);
+```
+
+## Errors
+
+An answer that says no is an `Error::Api`, with a message fit to show people
+and the problem with each field.
+
+A call is tried again up to 3 times when the server is busy or cannot be
+reached. To repeat a `shorten` after your program restarts, give it a
+`request_id` of your own.
+
+## Webhooks
+
+```rust
+# fn example(secret: &str, signature: &str, body: &[u8]) -> Result<(), short_sdk::WebhookError> {
+// `signature` is the header `short_sdk::SIGNATURE_HEADER`.
+let event = short_sdk::parse_webhook(secret, signature, body)?;
+if let Some(link) = event.link {
+    println!("{} reached {} clicks", link.short_url, event.clicks);
+}
+# Ok(())
+# }
+```
+
+The same message can arrive twice, with the same `event.id`.

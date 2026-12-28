@@ -1,0 +1,35 @@
+[package]
+name = "short-sdk"
+description = "A client for the API of short, the self-hosted URL shortener."
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+repository = "https://github.com/gsoultan/short-sdk"
+readme = "README.md"
+keywords = ["short", "url-shortener", "link", "api", "sdk"]
+categories = ["api-bindings", "web-programming::http-client"]
+
+[features]
+# A client that needs no async runtime.
+blocking = ["reqwest/blocking"]
+
+[dependencies]
+fastrand = "2"
+hmac = "0.13"
+reqwest = { version = "0.13", default-features = false, features = ["http2", "rustls", "system-proxy"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+thiserror = "2"
+tokio = { version = "1", default-features = false, features = ["time"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }
+
+[lints.rust]
+missing_docs = "warn"
+unsafe_code = "forbid"
+
+[package.metadata.docs.rs]
+all-features = true
