@@ -88,7 +88,7 @@ pub enum Code {
 }
 
 impl ApiError {
-    pub(crate) fn read(status: reqwest::StatusCode, location: Option<&str>, body: &[u8]) -> Self {
+    pub(crate) fn read(status: u16, location: Option<&str>, body: &[u8]) -> Self {
         #[derive(Deserialize)]
         struct Answer {
             error: Inner,
@@ -102,7 +102,7 @@ impl ApiError {
         }
         if let Ok(Answer { error: e }) = serde_json::from_slice(body) {
             return ApiError {
-                status: status.as_u16(),
+                status,
                 code: e.code,
                 message: e.message,
                 fields: e.fields,
@@ -112,10 +112,10 @@ impl ApiError {
             Some(to) => {
                 format!("the server's address redirects to {to}; use the address it leads to")
             }
-            None => status.canonical_reason().unwrap_or("error").to_owned(),
+            None => "the answer is not from a short server".to_owned(),
         };
         ApiError {
-            status: status.as_u16(),
+            status,
             code: Code::Unknown,
             message,
             fields: BTreeMap::new(),
