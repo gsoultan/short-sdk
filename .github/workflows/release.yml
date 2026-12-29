@@ -3,11 +3,12 @@ name: Publish
 # Publishes the Rust SDK to crates.io when a tag like rust/v1.2.3 is pushed.
 # The Go SDK needs no publishing: its tag, like go/v1.2.3, is the release.
 #
-# Uses crates.io trusted publishing (https://crates.io/docs/trusted-publishing),
-# so there is no token to store. The crate's settings on crates.io must list
-# this repository with the workflow filename release.yml and the environment
-# release. The first version has to be published by hand before that can be set
-# up; its tag then finds it on crates.io and publishes nothing.
+# With a repository secret named CARGO_REGISTRY_TOKEN it publishes with that
+# crates.io token. The first version needs one, because crates.io allows trusted
+# publishing (https://crates.io/docs/trusted-publishing) only for a crate that
+# exists. Without the secret it uses trusted publishing, so no token is stored:
+# the crate's settings on crates.io must then list this repository with the
+# workflow filename release.yml and the environment release.
 
 on:
   push:
@@ -28,6 +29,8 @@ jobs:
     permissions:
       contents: read
       id-token: write # lets crates.io verify which workflow is asking
+    env:
+      HAS_SECRET: ${{ secrets.CARGO_REGISTRY_TOKEN != '' }}
     defaults:
       run:
         working-directory: rust
@@ -55,12 +58,12 @@ jobs:
           fi
           rm index
       - run: cargo test --locked
-      - name: Get a crates.io token
-        if: steps.version.outputs.publish
+      - name: Get a crates.io token by trusted publishing
+        if: steps.version.outputs.publish && env.HAS_SECRET == 'false'
         id: auth
         uses: rust-lang/crates-io-auth-action@v1
       - name: Publish
         if: steps.version.outputs.publish
         run: cargo publish --locked
         env:
-          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN || steps.auth.outputs.token }}

@@ -44,10 +44,12 @@ Each SDK has its own version and its own tag, which starts with its folder.
 A release made on GitHub with such a tag does the same. A published version
 cannot be changed or taken back, in either language.
 
-The first Rust version has to be published by hand, with `cargo publish` in
-`rust/`. After it, add this repository as a
+The first Rust version needs a [crates.io token](https://crates.io/settings/tokens)
+that may publish new crates, saved as a repository secret named
+`CARGO_REGISTRY_TOKEN`. After it, you can add this repository as a
 [trusted publisher](https://crates.io/docs/trusted-publishing) in the crate's
-settings, with the workflow `release.yml` and the environment `release`.
+settings, with the workflow `release.yml` and the environment `release`, and
+delete the secret and the token.
 
 ## Licence
 
