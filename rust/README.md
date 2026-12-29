@@ -6,7 +6,7 @@ shortener you run yourself.
 ```toml
 [dependencies]
 kinetio = "0.3"
-short-sdk = "0.1"
+short-sdk = "0.2"
 ```
 
 ```rust,no_run
