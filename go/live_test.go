@@ -175,3 +175,41 @@ func TestLiveUsers(t *testing.T) {
 		t.Errorf("no such user: %v", err)
 	}
 }
+
+func TestLiveMetrics(t *testing.T) {
+	address, key := os.Getenv("SHORT_URL"), os.Getenv("SHORT_KEY")
+	if address == "" {
+		t.Skip("SHORT_URL is not set")
+	}
+	c, err := New(address, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+
+	// The first sample comes a moment after the server starts.
+	var m *Metrics
+	for range 50 {
+		if m, err = c.Metrics(ctx, time.Time{}); err != nil {
+			t.Fatal(err)
+		}
+		if len(m.Samples) > 0 {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if len(m.Samples) == 0 || m.Interval <= 0 || m.Cores < 1 || time.Since(m.StartedAt) > time.Hour || m.DatabaseBytes == 0 {
+		t.Fatalf("metrics: %+v", m)
+	}
+	last := m.Samples[len(m.Samples)-1].At
+	if time.Since(last).Abs() > time.Minute {
+		t.Errorf("a sample from %v", last)
+	}
+	if m, err = c.Metrics(ctx, time.Now().Add(time.Hour)); err != nil || len(m.Samples) != 0 {
+		t.Errorf("samples from later: %+v, %v", m, err)
+	}
+	time.Sleep(m.Interval + 200*time.Millisecond)
+	if m, err = c.Metrics(ctx, last); err != nil || len(m.Samples) == 0 || !m.Samples[0].At.After(last) {
+		t.Errorf("newer samples: %+v, %v", m, err)
+	}
+}

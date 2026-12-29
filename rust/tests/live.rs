@@ -141,3 +141,28 @@ async fn users() {
     let e = c.remove_user(1 << 40).await.unwrap_err();
     assert_eq!(e.code(), Some(Code::NotFound));
 }
+
+#[kinetio::test]
+async fn metrics() {
+    let Some((url, key)) = server() else { return };
+    let c = Client::new(&url, key).unwrap();
+
+    // The first sample comes a moment after the server starts.
+    let mut m = c.metrics(None).await.unwrap();
+    for _ in 0..50 {
+        if !m.samples.is_empty() {
+            break;
+        }
+        kinetio::time::sleep(Duration::from_millis(100)).await;
+        m = c.metrics(None).await.unwrap();
+    }
+    assert!(m.interval > Duration::ZERO && m.cores > 0 && m.database_bytes > 0);
+    let last = m.samples.last().expect("a sample").at;
+    let minute = Duration::from_secs(60);
+    assert!(last > SystemTime::now() - minute && last < SystemTime::now() + minute);
+    let later = c.metrics(Some(SystemTime::now() + minute)).await.unwrap();
+    assert!(later.samples.is_empty());
+    kinetio::time::sleep(m.interval + Duration::from_millis(200)).await;
+    let newer = c.metrics(Some(last)).await.unwrap();
+    assert!(newer.samples.first().expect("a newer sample").at > last);
+}
