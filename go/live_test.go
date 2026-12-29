@@ -104,3 +104,74 @@ func TestLive(t *testing.T) {
 		t.Errorf("a wrong key: %v", err)
 	}
 }
+
+func TestLiveUsers(t *testing.T) {
+	address, key := os.Getenv("SHORT_URL"), os.Getenv("SHORT_KEY")
+	if address == "" {
+		t.Skip("SHORT_URL is not set")
+	}
+	c, err := New(address, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	must := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	added, err := c.AddUser(ctx, "go-viewer@example.com", RoleViewer)
+	must(err)
+	user := added.User
+	if user.Email != "go-viewer@example.com" || user.Role != RoleViewer || added.Password == "" || time.Since(user.CreatedAt) > time.Hour {
+		t.Errorf("added %+v", added)
+	}
+	if _, err = c.AddUser(ctx, user.Email, RoleViewer); !errors.Is(err, ErrConflict) {
+		t.Errorf("an address in use: %v", err)
+	}
+	var e *Error
+	if _, err = c.AddUser(ctx, "nonsense", RoleViewer); !errors.As(err, &e) || e.Fields["email"] == "" {
+		t.Errorf("a bad address: %v", err)
+	}
+	if _, err = c.AddUser(ctx, "go-boss@example.com", RoleAdministrator); !errors.Is(err, ErrForbidden) {
+		t.Errorf("a new administrator: %v", err)
+	}
+	changed, err := c.SetRole(ctx, user.ID, RoleOperator)
+	must(err)
+	if changed.Role != RoleOperator {
+		t.Errorf("changed %+v", changed)
+	}
+	password, err := c.ResetPassword(ctx, user.ID)
+	must(err)
+	if password == "" || password == added.Password {
+		t.Error("no new password")
+	}
+
+	find := func() (found, all int) {
+		for u, err := range c.AllUsers(ctx, UserListOptions{Limit: 1}) {
+			must(err)
+			if all++; u.ID == user.ID {
+				found++
+			}
+		}
+		return found, all
+	}
+	if found, all := find(); found != 1 || all < 2 {
+		t.Errorf("found %d of %d", found, all)
+	}
+	must(c.RemoveUser(ctx, user.ID))
+	if found, _ := find(); found != 0 {
+		t.Error("a removed user is listed")
+	}
+	must(c.RestoreUser(ctx, user.ID))
+	page, err := c.ListUsers(ctx, UserListOptions{Query: "go-viewer"})
+	must(err)
+	if len(page.Users) != 1 || page.Users[0].Role != RoleOperator || page.Next != "" {
+		t.Errorf("restored %+v", page)
+	}
+	if err = c.RemoveUser(ctx, 1<<40); !errors.Is(err, ErrNotFound) {
+		t.Errorf("no such user: %v", err)
+	}
+}

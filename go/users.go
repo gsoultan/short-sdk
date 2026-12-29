@@ -135,8 +135,9 @@ func (c *Client) SetRole(ctx context.Context, id int64, role string) (*User, err
 	return fetch[User](ctx, c, call{method: http.MethodPatch, path: userPath(id), body: body, repeatable: true})
 }
 
-// RemoveUser removes someone. [Client.RestoreUser] brings them back within a
-// day.
+// RemoveUser removes someone from the team, which keeps their links.
+// [Client.RestoreUser] brings them back within a day. It is an [ErrConflict]
+// for a RoleMember, whose links are their own: give them another role first.
 func (c *Client) RemoveUser(ctx context.Context, id int64) error {
 	return c.do(ctx, call{method: http.MethodDelete, path: userPath(id)}, nil)
 }

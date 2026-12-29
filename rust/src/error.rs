@@ -70,9 +70,10 @@ pub enum Code {
     Unauthorized,
     /// The key may not do this.
     Forbidden,
-    /// The account has no such link.
+    /// There is no such link or user.
     NotFound,
-    /// The alias is taken.
+    /// The alias or a user's address is taken, or that user cannot be
+    /// changed this way.
     Conflict,
     /// There were too many calls. Wait a minute.
     RateLimited,
