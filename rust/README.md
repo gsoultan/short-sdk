@@ -58,6 +58,30 @@ instead, name a file with them in `SSL_CERT_FILE`.
 | `get`, `update`, `delete` | Read, change or delete one |
 | `stats` | Read its clicks |
 | `qr_code` | Draw its QR code, as SVG |
+| `all_users`, `list_users` | Go through all users, or read one page |
+| `add_user`, `set_role` | Add someone, or change what they may do |
+| `remove_user`, `restore_user` | Remove someone, or bring them back |
+| `reset_password` | Give someone a new password |
+| `metrics` | Read the server's CPU, memory, disk and visits |
+
+The calls for users and `metrics` need the key of an administrator, with the
+permission for each.
+
+Follow the metrics live:
+
+```rust,no_run
+# async fn example(client: short_sdk::Client) -> short_sdk::Result<()> {
+let mut last = None;
+loop {
+    let metrics = client.metrics(last).await?;
+    for sample in &metrics.samples {
+        println!("{} visits a second", sample.visits);
+        last = Some(sample.at);
+    }
+    kinetio::time::sleep(metrics.interval).await;
+}
+# }
+```
 
 `update` changes only what is set:
 

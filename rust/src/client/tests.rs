@@ -237,3 +237,83 @@ fn settings() {
     let new = NewLink::new("https://a.example").password("hidden");
     assert!(!format!("{new:?} {:?}", Changes::new().password("hidden")).contains("hidden"));
 }
+
+const USER: &str = r#"{"id":3,"email":"ann@example.com","role":"viewer","links":2,"created_at":1798469762,"suspended":false}"#;
+
+#[kinetio::test]
+async fn users() {
+    let page = |next| answer(200, "", &format!(r#"{{"users":[{USER}],"next":"{next}"}}"#));
+    let (client, requests) = serve(vec![
+        page("3"),
+        page(""),
+        answer(201, "", &format!(r#"{{"user":{USER},"password":"pw"}}"#)),
+        answer(200, "", USER),
+        answer(200, "", "{}"),
+        answer(200, "", "{}"),
+        answer(200, "", r#"{"password":"new"}"#),
+    ]);
+    let mut all = client.all_users(UserListOptions::new().query("ann").limit(1));
+    let mut listed = 0;
+    while let Some(user) = all.next().await.unwrap() {
+        assert_eq!((user.id, user.role, user.links), (3, Role::Viewer, 2));
+        listed += 1;
+    }
+    assert_eq!(listed, 2);
+    let email = "ann@example.com";
+    let added = client.add_user(email, Role::Viewer).await.unwrap();
+    assert_eq!((added.user.id, added.password.as_str()), (3, "pw"));
+    assert!(!format!("{added:?}").contains("pw"));
+    client.set_role(3, Role::Operator).await.unwrap();
+    client.remove_user(3).await.unwrap();
+    client.restore_user(3).await.unwrap();
+    assert_eq!(client.reset_password(3).await.unwrap(), "new");
+    let r = requests.lock().unwrap();
+    let lines: Vec<_> = r.iter().map(|r| r.line.as_str()).collect();
+    assert_eq!(
+        lines,
+        [
+            "get /api/v1/users?query=ann&limit=1 http/1.1",
+            "get /api/v1/users?query=ann&limit=1&cursor=3 http/1.1",
+            "post /api/v1/users http/1.1",
+            "patch /api/v1/users/3 http/1.1",
+            "delete /api/v1/users/3 http/1.1",
+            "post /api/v1/users/3/restore http/1.1",
+            "post /api/v1/users/3/password http/1.1",
+        ]
+    );
+    assert_eq!(r[2].body, json!({"email": email, "role": "viewer"}));
+    assert_eq!(r[3].body, json!({"role": "operator"}));
+}
+
+#[kinetio::test]
+async fn adding_a_user_is_not_sent_twice() {
+    let (client, requests) = serve(vec![String::new()]);
+    assert!(client.add_user("a@b.example", Role::Viewer).await.is_err());
+    assert_eq!(requests.lock().unwrap().len(), 1);
+}
+
+#[kinetio::test]
+async fn metrics() {
+    let body = r#"{"samples":[{"at":1798469762123,"visits":1.5,"cpu":0.2,"memory":4096},{"at":1798469763123,"visits":0,"cpu":null}],
+        "interval_ms":1000,"started_at":1798469000,"cores":4,"memory_total":8192,"database_bytes":1,"history_bytes":2,"clicks_dropped":3}"#;
+    let (client, requests) = serve(vec![answer(200, "", body)]);
+    let m = client.metrics(None).await.unwrap();
+    let [first, last] = &m.samples[..] else {
+        panic!("{m:?}")
+    };
+    assert_eq!((first.cpu, first.memory), (Some(0.2), Some(4096)));
+    assert_eq!((first.machine_cpu, last.cpu), (None, None));
+    assert_eq!((m.interval, m.cores), (Duration::from_secs(1), 4));
+    assert_eq!((m.memory_total, m.disk_free), (Some(8192), None));
+    assert_eq!(
+        (m.database_bytes, m.history_bytes, m.clicks_dropped),
+        (1, 2, 3)
+    );
+    client.metrics(Some(last.at)).await.unwrap();
+    let r = requests.lock().unwrap();
+    assert_eq!(r[0].line, "get /api/v1/metrics http/1.1");
+    assert_eq!(
+        r[1].line,
+        "get /api/v1/metrics?after=1798469763123 http/1.1"
+    );
+}

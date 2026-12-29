@@ -24,17 +24,21 @@ mod call;
 mod client;
 mod error;
 mod link;
+mod metrics;
 mod stats;
 mod time;
+mod user;
 mod webhook;
 
-pub use client::{Builder, Client, Links};
+pub use client::{Builder, Client, Links, Users};
 pub use error::{ApiError, Code, Error, Result};
 pub use link::{
     Changes, Device, ImportResult, Link, ListOptions, MAX_IMPORT, NewLink, Page, Sort, Status,
     Target,
 };
+pub use metrics::{Metrics, Sample};
 pub use stats::{Day, Share, Stats, TargetClicks};
+pub use user::{AddedUser, Role, User, UserListOptions, UserPage};
 pub use webhook::{
     Event, EventKind, EventLink, SIGNATURE_HEADER, WebhookError, parse as parse_webhook,
 };

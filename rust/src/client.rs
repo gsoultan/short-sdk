@@ -1,13 +1,13 @@
 use std::collections::VecDeque;
 use std::fmt;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use kinetio_http::client::{Client as Http, ClientError, ClientResponse, Proxies};
 use kinetio_http::codec::h1::Url;
 
 use crate::call::{self, Call};
+use crate::{AddedUser, Metrics, Result, Role, Stats, User, UserListOptions, UserPage};
 use crate::{ApiError, Changes, Error, ImportResult, Link, ListOptions, NewLink, Page};
-use crate::{Result, Stats};
 
 const FIRST_WAIT: Duration = Duration::from_millis(500);
 /// A server that asks for a longer wait than this gets no second try.
@@ -314,6 +314,84 @@ impl Client {
         }
     }
 
+    /// Read one page of the server's users. [`Client::all_users`] reads them
+    /// all.
+    ///
+    /// # Errors
+    /// When the key may not manage users, or the server cannot be reached.
+    pub async fn list_users(&self, options: UserListOptions) -> Result<UserPage> {
+        self.send(call::list_users(options)).await
+    }
+
+    /// Go through the server's users, reading pages as they are needed.
+    pub fn all_users(&self, options: UserListOptions) -> Users<'_> {
+        Users {
+            client: self,
+            page: VecDeque::new(),
+            wanted: Some(options),
+        }
+    }
+
+    /// Make an account for someone, and return their first password.
+    ///
+    /// If the connection breaks, the account may have been made without its
+    /// password reaching you. Then find it with [`Client::list_users`] and
+    /// give it a new one with [`Client::reset_password`].
+    ///
+    /// # Errors
+    /// [`Code::Conflict`](crate::Code::Conflict) when the address has an
+    /// account. Also when the server refuses it or cannot be reached.
+    pub async fn add_user(&self, email: &str, role: Role) -> Result<AddedUser> {
+        self.send(call::add_user(email, role)?).await
+    }
+
+    /// Change what someone may do, and return them as they are now.
+    ///
+    /// # Errors
+    /// When the server refuses it or cannot be reached.
+    pub async fn set_role(&self, id: i64, role: Role) -> Result<User> {
+        self.send(call::set_role(id, role)?).await
+    }
+
+    /// Remove someone. [`Client::restore_user`] brings them back within a
+    /// day.
+    ///
+    /// # Errors
+    /// When there is no such user, or the server cannot be reached.
+    pub async fn remove_user(&self, id: i64) -> Result<()> {
+        self.send(call::remove_user(id)).await
+    }
+
+    /// Bring back someone who was removed less than a day ago.
+    ///
+    /// # Errors
+    /// When there is no such user, or the server cannot be reached.
+    pub async fn restore_user(&self, id: i64) -> Result<()> {
+        self.send(call::restore_user(id)).await
+    }
+
+    /// Give someone a new password, and return it. The server does not show
+    /// it again.
+    ///
+    /// # Errors
+    /// When there is no such user, or the server cannot be reached.
+    pub async fn reset_password(&self, id: i64) -> Result<String> {
+        self.send(call::reset_password(id)).await
+    }
+
+    /// Read what the server uses of its machine. It has the samples after a
+    /// moment, or all the server still has for `None`. To follow them live,
+    /// call it once every [`Metrics::interval`] with the
+    /// [`at`](crate::Sample::at) of the newest sample you have.
+    ///
+    /// It needs the key of an administrator, with the permission for metrics.
+    ///
+    /// # Errors
+    /// When the key may not read them, or the server cannot be reached.
+    pub async fn metrics(&self, after: Option<SystemTime>) -> Result<Metrics> {
+        self.send(call::metrics(after)).await
+    }
+
     async fn send<T>(&self, call: Call<T>) -> Result<T> {
         let mut tries = 0;
         loop {
@@ -374,6 +452,34 @@ impl Links<'_> {
             };
             let page = self.client.list(options.clone()).await?;
             self.page.extend(page.links);
+            self.wanted = page.next.map(|next| options.cursor(next));
+        }
+        Ok(self.page.pop_front())
+    }
+}
+
+/// The server's users, one after another. From [`Client::all_users`].
+#[derive(Debug)]
+#[must_use]
+pub struct Users<'a> {
+    client: &'a Client,
+    page: VecDeque<User>,
+    /// The page to read next.
+    wanted: Option<UserListOptions>,
+}
+
+impl Users<'_> {
+    /// The next user; `None` after the last.
+    ///
+    /// # Errors
+    /// When a page cannot be read. Calling it again tries that page again.
+    pub async fn next(&mut self) -> Result<Option<User>> {
+        while self.page.is_empty() {
+            let Some(options) = self.wanted.clone() else {
+                break;
+            };
+            let page = self.client.list_users(options.clone()).await?;
+            self.page.extend(page.users);
             self.wanted = page.next.map(|next| options.cursor(next));
         }
         Ok(self.page.pop_front())
