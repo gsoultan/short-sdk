@@ -45,8 +45,8 @@ let link = kinetio::block_on(async {
 # }
 ```
 
-For HTTPS it trusts the certificates of the system. On Windows, name a file
-with them in `SSL_CERT_FILE`.
+For HTTPS it trusts what the system trusts. To trust other certificates
+instead, name a file with them in `SSL_CERT_FILE`.
 
 ## Calls
 
