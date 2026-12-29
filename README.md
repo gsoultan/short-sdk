@@ -34,17 +34,20 @@ test/live.sh ../short/target/debug/short cargo test --manifest-path rust/Cargo.t
 
 ### Release
 
-Each has its own version. For Go it is the tag, which starts with the folder:
+Each SDK has its own version and its own tag, which starts with its folder.
 
-```sh
-git tag go/v0.1.0 && git push origin go/v0.1.0
-```
+- **Go:** the tag is the release. `git tag go/v0.1.0 && git push origin go/v0.1.0`
+- **Rust:** set `version` in `rust/Cargo.toml` and merge that. Then
+  `git tag rust/v0.1.0 && git push origin rust/v0.1.0` runs the tests and
+  publishes to crates.io.
 
-For Rust it is in `rust/Cargo.toml`:
+A release made on GitHub with such a tag does the same. A published version
+cannot be changed or taken back, in either language.
 
-```sh
-(cd rust && cargo publish)
-```
+The first Rust version has to be published by hand, with `cargo publish` in
+`rust/`. After it, add this repository as a
+[trusted publisher](https://crates.io/docs/trusted-publishing) in the crate's
+settings, with the workflow `release.yml` and the environment `release`.
 
 ## Licence
 
