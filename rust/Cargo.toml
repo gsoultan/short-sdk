@@ -14,7 +14,7 @@ categories = ["api-bindings", "web-programming::http-client"]
 fastrand = "2"
 hmac = "0.13"
 kinetio = "0.3.4"
-kinetio-http = { version = "0.2.5", features = ["tls"] }
+kinetio-http = { version = "0.2.6", features = ["tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
