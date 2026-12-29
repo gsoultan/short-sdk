@@ -448,6 +448,8 @@ impl<'de> Deserialize<'de> for ImportResult {
     }
 }
 
-fn read_text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+pub(crate) fn read_text<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<Option<String>, D::Error> {
     Ok(Some(String::deserialize(d)?).filter(|s| !s.is_empty()))
 }

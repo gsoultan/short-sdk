@@ -283,22 +283,37 @@ func (c *Client) List(ctx context.Context, opts ListOptions) (*Page, error) {
 //		fmt.Println(link.ShortURL, link.Clicks)
 //	}
 func (c *Client) All(ctx context.Context, opts ListOptions) iter.Seq2[Link, error] {
-	return func(yield func(Link, error) bool) {
-		for {
-			page, err := c.List(ctx, opts)
+	return pages(opts.Cursor, func(cursor string) ([]Link, string, error) {
+		opts := opts
+		opts.Cursor = cursor
+		page, err := c.List(ctx, opts)
+		if err != nil {
+			return nil, "", err
+		}
+		return page.Links, page.Next, nil
+	})
+}
+
+// pages goes through a list, reading the page at each cursor when it gets
+// there.
+func pages[T any](cursor string, read func(cursor string) ([]T, string, error)) iter.Seq2[T, error] {
+	return func(yield func(T, error) bool) {
+		for next := cursor; ; {
+			items, after, err := read(next)
 			if err != nil {
-				yield(Link{}, err)
+				var none T
+				yield(none, err)
 				return
 			}
-			for _, l := range page.Links {
-				if !yield(l, nil) {
+			for _, item := range items {
+				if !yield(item, nil) {
 					return
 				}
 			}
-			if page.Next == "" {
+			if after == "" {
 				return
 			}
-			opts.Cursor = page.Next
+			next = after
 		}
 	}
 }

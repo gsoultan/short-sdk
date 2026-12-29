@@ -36,6 +36,31 @@ Make the key under API keys in the app.
 | `Get`, `Update`, `Delete` | Read, change or delete one |
 | `Stats` | Read its clicks |
 | `QRCode` | Draw its QR code, as SVG |
+| `AllUsers`, `ListUsers` | Go through all users, or read one page |
+| `AddUser`, `SetRole` | Add someone, or change what they may do |
+| `RemoveUser`, `RestoreUser` | Remove someone, or bring them back |
+| `ResetPassword` | Give someone a new password |
+| `Metrics` | Read the server's CPU, memory, disk and visits |
+
+The calls for users and `Metrics` need the key of an administrator, with the
+permission for each.
+
+Follow the metrics live:
+
+```go
+var last time.Time
+for {
+	m, err := client.Metrics(ctx, last)
+	if err != nil {
+		return err
+	}
+	for _, s := range m.Samples {
+		fmt.Println(s.At, s.Visits)
+		last = s.At
+	}
+	time.Sleep(m.Interval)
+}
+```
 
 `Update` changes only what is set:
 

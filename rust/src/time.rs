@@ -1,4 +1,5 @@
-//! The API's times, which are Unix seconds, with 0 for none.
+//! The API's times, which are Unix seconds, with 0 for none. The metrics
+//! have milliseconds.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -21,8 +22,18 @@ pub fn to_unix(t: SystemTime) -> i64 {
     }
 }
 
+pub fn to_millis(t: SystemTime) -> u128 {
+    t.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis())
+}
+
 pub fn read<'de, D: Deserializer<'de>>(d: D) -> Result<SystemTime, D::Error> {
     from_unix(i64::deserialize(d)?).ok_or_else(|| D::Error::custom("a time out of range"))
+}
+
+pub fn read_millis<'de, D: Deserializer<'de>>(d: D) -> Result<SystemTime, D::Error> {
+    UNIX_EPOCH
+        .checked_add(Duration::from_millis(u64::deserialize(d)?))
+        .ok_or_else(|| D::Error::custom("a time out of range"))
 }
 
 pub fn read_optional<'de, D: Deserializer<'de>>(d: D) -> Result<Option<SystemTime>, D::Error> {
