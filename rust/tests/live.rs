@@ -3,7 +3,8 @@
 use std::time::{Duration, SystemTime};
 
 use short_sdk::{
-    Changes, Client, Code, Device, Error, ImportResult, ListOptions, NewLink, Status, Target,
+    Changes, Client, Code, Device, Error, ImportResult, ListOptions, NewLink, Role, Status, Target,
+    UserListOptions,
 };
 
 fn server() -> Option<(String, String)> {
@@ -97,4 +98,71 @@ async fn every_call() {
     let wrong = Client::new(&url, "sk_wrong").unwrap();
     let e = wrong.list(ListOptions::new()).await.unwrap_err();
     assert_eq!(e.code(), Some(Code::Unauthorized));
+}
+
+#[kinetio::test]
+async fn users() {
+    let Some((url, key)) = server() else { return };
+    let c = Client::new(&url, key).unwrap();
+
+    let email = "rust-viewer@example.com";
+    let added = c.add_user(email, Role::Viewer).await.unwrap();
+    let id = added.user.id;
+    assert_eq!(
+        (added.user.email.as_str(), added.user.role),
+        (email, Role::Viewer)
+    );
+    assert!(!added.password.is_empty());
+    let e = c.add_user(email, Role::Viewer).await.unwrap_err();
+    assert_eq!(e.code(), Some(Code::Conflict));
+    let Err(Error::Api(e)) = c.add_user("nonsense", Role::Viewer).await else {
+        panic!("a bad address was taken")
+    };
+    assert!(e.fields.contains_key("email"));
+    let boss = c.add_user("rust-boss@example.com", Role::Administrator);
+    assert_eq!(boss.await.unwrap_err().code(), Some(Code::Forbidden));
+    let changed = c.set_role(id, Role::Operator).await.unwrap();
+    assert_eq!(changed.role, Role::Operator);
+    assert_ne!(c.reset_password(id).await.unwrap(), added.password);
+
+    let mut all = c.all_users(UserListOptions::new().limit(1));
+    let mut ids = Vec::new();
+    while let Some(user) = all.next().await.unwrap() {
+        ids.push(user.id);
+    }
+    assert!(ids.len() >= 2 && ids.iter().filter(|i| **i == id).count() == 1);
+    let find = || c.list_users(UserListOptions::new().query("rust-viewer"));
+    c.remove_user(id).await.unwrap();
+    assert!(find().await.unwrap().users.is_empty());
+    c.restore_user(id).await.unwrap();
+    let page = find().await.unwrap();
+    assert_eq!((page.users.len(), page.next), (1, None));
+    assert_eq!(page.users[0].role, Role::Operator);
+    let e = c.remove_user(1 << 40).await.unwrap_err();
+    assert_eq!(e.code(), Some(Code::NotFound));
+}
+
+#[kinetio::test]
+async fn metrics() {
+    let Some((url, key)) = server() else { return };
+    let c = Client::new(&url, key).unwrap();
+
+    // The first sample comes a moment after the server starts.
+    let mut m = c.metrics(None).await.unwrap();
+    for _ in 0..50 {
+        if !m.samples.is_empty() {
+            break;
+        }
+        kinetio::time::sleep(Duration::from_millis(100)).await;
+        m = c.metrics(None).await.unwrap();
+    }
+    assert!(m.interval > Duration::ZERO && m.cores > 0 && m.database_bytes > 0);
+    let last = m.samples.last().expect("a sample").at;
+    let minute = Duration::from_secs(60);
+    assert!(last > SystemTime::now() - minute && last < SystemTime::now() + minute);
+    let later = c.metrics(Some(SystemTime::now() + minute)).await.unwrap();
+    assert!(later.samples.is_empty());
+    kinetio::time::sleep(m.interval + Duration::from_millis(200)).await;
+    let newer = c.metrics(Some(last)).await.unwrap();
+    assert!(newer.samples.first().expect("a newer sample").at > last);
 }

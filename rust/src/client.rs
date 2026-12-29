@@ -353,11 +353,12 @@ impl Client {
         self.send(call::set_role(id, role)?).await
     }
 
-    /// Remove someone. [`Client::restore_user`] brings them back within a
-    /// day.
+    /// Remove someone from the team, which keeps their links.
+    /// [`Client::restore_user`] brings them back within a day.
     ///
     /// # Errors
-    /// When there is no such user, or the server cannot be reached.
+    /// [`Code::Conflict`](crate::Code::Conflict) for a [`Role::Member`],
+    /// whose links are their own: give them another role first. Also when there is no such user, or the server cannot be reached.
     pub async fn remove_user(&self, id: i64) -> Result<()> {
         self.send(call::remove_user(id)).await
     }

@@ -23,6 +23,6 @@ rpc() {
 		-d "$2" "localhost:$port/short.ShortService/$1"
 }
 rpc FinishSetup "{\"code\":\"$code\",\"email\":\"sdk@example.com\",\"password\":\"correct horse\",\"retentionDays\":365}" >/dev/null
-SHORT_KEY=$(rpc CreateApiKey '{"name":"SDK"}' | jq -r .secret)
+SHORT_KEY=$(rpc CreateApiKey '{"name":"SDK","permissions":["links","users","metrics"]}' | jq -r .secret)
 export SHORT_KEY SHORT_URL="http://localhost:$port" NO_PROXY=localhost
 "$@"

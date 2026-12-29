@@ -15,9 +15,10 @@ var (
 	ErrUnauthorized = &Error{Code: "unauthorized"}
 	// ErrForbidden means the key may not do this.
 	ErrForbidden = &Error{Code: "forbidden"}
-	// ErrNotFound means the account has no such link.
+	// ErrNotFound means there is no such link or user.
 	ErrNotFound = &Error{Code: "not_found"}
-	// ErrConflict means the alias is taken.
+	// ErrConflict means the alias or a user's address is taken, or that the
+	// user cannot be changed this way.
 	ErrConflict = &Error{Code: "conflict"}
 	// ErrRateLimited means there were too many calls. Wait a minute.
 	ErrRateLimited = &Error{Code: "rate_limited"}
